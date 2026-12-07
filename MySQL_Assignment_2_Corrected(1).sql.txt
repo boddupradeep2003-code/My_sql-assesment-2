@@ -1,0 +1,145 @@
+-- E-Commerce Customer Churn Analysis | Module End Assignment 2
+-- Prerequisite: import the original supplied dataset into a fresh ecomm database.
+-- Run once on the original schema, not on an already transformed table.
+USE ecomm;
+SET @old_safe_updates = @@SQL_SAFE_UPDATES;
+SET SQL_SAFE_UPDATES = 0;
+
+-- SECTION 1: DATA CLEANING
+-- Mean imputation (rounded to the nearest integer)
+SELECT ROUND(AVG(WarehouseToHome)) INTO @mean_warehouse FROM customer_churn;
+UPDATE customer_churn SET WarehouseToHome = @mean_warehouse WHERE WarehouseToHome IS NULL;
+SELECT ROUND(AVG(HourSpendOnApp)) INTO @mean_hours FROM customer_churn;
+UPDATE customer_churn SET HourSpendOnApp = @mean_hours WHERE HourSpendOnApp IS NULL;
+SELECT ROUND(AVG(OrderAmountHikeFromlastYear)) INTO @mean_hike FROM customer_churn;
+UPDATE customer_churn SET OrderAmountHikeFromlastYear = @mean_hike WHERE OrderAmountHikeFromlastYear IS NULL;
+SELECT ROUND(AVG(DaySinceLastOrder)) INTO @mean_days FROM customer_churn;
+UPDATE customer_churn SET DaySinceLastOrder = @mean_days WHERE DaySinceLastOrder IS NULL;
+
+-- Mode imputation (smallest value breaks frequency ties)
+SELECT Tenure INTO @mode_tenure FROM customer_churn WHERE Tenure IS NOT NULL
+GROUP BY Tenure ORDER BY COUNT(*) DESC, Tenure ASC LIMIT 1;
+UPDATE customer_churn SET Tenure = @mode_tenure WHERE Tenure IS NULL;
+SELECT CouponUsed INTO @mode_coupon FROM customer_churn WHERE CouponUsed IS NOT NULL
+GROUP BY CouponUsed ORDER BY COUNT(*) DESC, CouponUsed ASC LIMIT 1;
+UPDATE customer_churn SET CouponUsed = @mode_coupon WHERE CouponUsed IS NULL;
+SELECT OrderCount INTO @mode_order FROM customer_churn WHERE OrderCount IS NOT NULL
+GROUP BY OrderCount ORDER BY COUNT(*) DESC, OrderCount ASC LIMIT 1;
+UPDATE customer_churn SET OrderCount = @mode_order WHERE OrderCount IS NULL;
+
+-- Remove distance outliers and standardize categories
+DELETE FROM customer_churn WHERE WarehouseToHome > 100;
+UPDATE customer_churn SET PreferredLoginDevice = 'Mobile Phone' WHERE PreferredLoginDevice = 'Phone';
+UPDATE customer_churn SET PreferedOrderCat = 'Mobile Phone' WHERE PreferedOrderCat = 'Mobile';
+UPDATE customer_churn SET PreferredPaymentMode = 'Cash on Delivery' WHERE PreferredPaymentMode = 'COD';
+UPDATE customer_churn SET PreferredPaymentMode = 'Credit Card' WHERE PreferredPaymentMode = 'CC';
+
+-- SECTION 2: DATA TRANSFORMATION
+ALTER TABLE customer_churn
+  RENAME COLUMN PreferedOrderCat TO PreferredOrderCat,
+  RENAME COLUMN HourSpendOnApp TO HoursSpentOnApp;
+ALTER TABLE customer_churn
+  ADD COLUMN ComplaintReceived VARCHAR(3),
+  ADD COLUMN ChurnStatus VARCHAR(7);
+UPDATE customer_churn SET
+  ComplaintReceived = CASE WHEN Complain = 1 THEN 'Yes' ELSE 'No' END,
+  ChurnStatus = CASE WHEN Churn = 1 THEN 'Churned' ELSE 'Active' END;
+ALTER TABLE customer_churn DROP COLUMN Churn, DROP COLUMN Complain;
+SET SQL_SAFE_UPDATES = @old_safe_updates;
+
+-- SECTION 3: DATA EXPLORATION AND ANALYSIS
+-- Q1: Count of churned and active customers
+SELECT ChurnStatus, COUNT(*) AS TotalCustomers FROM customer_churn GROUP BY ChurnStatus;
+
+-- Q2: Average tenure and total cashback of churned customers
+SELECT ROUND(AVG(Tenure), 2) AS AverageTenure, SUM(CashbackAmount) AS TotalCashback
+FROM customer_churn WHERE ChurnStatus = 'Churned';
+
+-- Q3: Percentage of churned customers who complained
+SELECT ROUND(100.0 * SUM(CASE WHEN ComplaintReceived = 'Yes' THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0), 2) AS ComplaintPercentage
+FROM customer_churn WHERE ChurnStatus = 'Churned';
+
+-- Q4: City tier with the most churned Laptop & Accessory customers
+SELECT CityTier, COUNT(*) AS TotalCustomers FROM customer_churn
+WHERE ChurnStatus = 'Churned' AND PreferredOrderCat = 'Laptop & Accessory'
+GROUP BY CityTier ORDER BY TotalCustomers DESC, CityTier LIMIT 1;
+
+-- Q5: Most preferred payment mode among active customers
+SELECT PreferredPaymentMode, COUNT(*) AS TotalCustomers FROM customer_churn
+WHERE ChurnStatus = 'Active' GROUP BY PreferredPaymentMode
+ORDER BY TotalCustomers DESC, PreferredPaymentMode LIMIT 1;
+
+-- Q6: Total order amount hike for single customers preferring mobile phones
+SELECT SUM(OrderAmountHikeFromlastYear) AS TotalOrderAmountHike FROM customer_churn
+WHERE MaritalStatus = 'Single' AND PreferredOrderCat = 'Mobile Phone';
+
+-- Q7: Average registered devices of UPI customers
+SELECT ROUND(AVG(NumberOfDeviceRegistered), 2) AS AverageDevices FROM customer_churn WHERE PreferredPaymentMode = 'UPI';
+
+-- Q8: City tier with the highest customer count
+SELECT CityTier, COUNT(*) AS TotalCustomers FROM customer_churn
+GROUP BY CityTier ORDER BY TotalCustomers DESC, CityTier LIMIT 1;
+
+-- Q9: Gender with highest coupon usage
+SELECT Gender, SUM(CouponUsed) AS TotalCoupons FROM customer_churn
+GROUP BY Gender ORDER BY TotalCoupons DESC, Gender LIMIT 1;
+
+-- Q10: Customer count and maximum app hours by order category
+SELECT PreferredOrderCat, COUNT(*) AS TotalCustomers, MAX(HoursSpentOnApp) AS MaximumHours
+FROM customer_churn GROUP BY PreferredOrderCat;
+
+-- Q11: Total orders of credit-card customers with maximum satisfaction score
+SELECT SUM(OrderCount) AS TotalOrders FROM customer_churn
+WHERE PreferredPaymentMode = 'Credit Card' AND SatisfactionScore = (SELECT MAX(SatisfactionScore) FROM customer_churn);
+
+-- Q12: Average satisfaction score of customers who complained
+SELECT ROUND(AVG(SatisfactionScore), 2) AS AverageSatisfactionScore FROM customer_churn WHERE ComplaintReceived = 'Yes';
+
+-- Q13: Order categories of customers using more than five coupons
+SELECT DISTINCT PreferredOrderCat FROM customer_churn WHERE CouponUsed > 5;
+
+-- Q14: Top three categories by average cashback
+SELECT PreferredOrderCat, ROUND(AVG(CashbackAmount), 2) AS AverageCashback FROM customer_churn
+GROUP BY PreferredOrderCat ORDER BY AVG(CashbackAmount) DESC, PreferredOrderCat LIMIT 3;
+
+-- Q15: Payment modes with average tenure of 10 months and total orders above 500
+-- Interpret 10 months as exactly 10, not a rounded average.
+SELECT PreferredPaymentMode, AVG(Tenure) AS AverageTenure, SUM(OrderCount) AS TotalOrders FROM customer_churn
+GROUP BY PreferredPaymentMode HAVING AVG(Tenure) = 10 AND SUM(OrderCount) > 500;
+
+-- Q16: Distance category and churn status breakdown
+SELECT CASE WHEN WarehouseToHome <= 5 THEN 'Very Close Distance'
+            WHEN WarehouseToHome <= 10 THEN 'Close Distance'
+            WHEN WarehouseToHome <= 15 THEN 'Moderate Distance'
+            ELSE 'Far Distance' END AS DistanceCategory,
+       ChurnStatus, COUNT(*) AS TotalCustomers
+FROM customer_churn GROUP BY DistanceCategory, ChurnStatus;
+
+-- Q17: Order details for married tier-1 customers with above-average orders
+SELECT CustomerID, MaritalStatus, CityTier, PreferredOrderCat, PreferredPaymentMode,
+       OrderCount, CouponUsed, OrderAmountHikeFromlastYear, DaySinceLastOrder, CashbackAmount
+FROM customer_churn WHERE MaritalStatus = 'Married' AND CityTier = 1
+AND OrderCount > (SELECT AVG(OrderCount) FROM customer_churn);
+
+-- Q18(a): Create customer_returns and insert the eight supplied records
+CREATE TABLE customer_returns (
+    ReturnID INT PRIMARY KEY,
+    CustomerID INT,
+    ReturnDate DATE,
+    RefundAmount INT
+);
+INSERT INTO customer_returns (ReturnID, CustomerID, ReturnDate, RefundAmount) VALUES
+(1001, 50022, '2023-01-01', 2130),
+(1002, 50316, '2023-01-23', 2000),
+(1003, 51099, '2023-02-14', 2290),
+(1004, 52321, '2023-03-08', 2510),
+(1005, 52928, '2023-03-20', 3000),
+(1006, 53749, '2023-04-17', 1740),
+(1007, 54206, '2023-04-21', 3250),
+(1008, 54838, '2023-04-30', 1990);
+
+-- Q18(b): Return and customer details for churned customers who complained
+SELECT r.ReturnID, r.ReturnDate, r.RefundAmount, c.*
+FROM customer_returns AS r
+INNER JOIN customer_churn AS c ON r.CustomerID = c.CustomerID
+WHERE c.ChurnStatus = 'Churned' AND c.ComplaintReceived = 'Yes';
